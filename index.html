@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111316">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Drill">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<title>Drill</title>
+<style>
+  :root {
+    --bg: #111316; --card: #1b1e23; --line: #2a2f36; --text: #eef0f3;
+    --muted: #8a929d; --accent: #4f9cff; --ok: #3ccf7a; --err: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: max(16px, env(safe-area-inset-top)) 16px 40px; }
+  h1 { font-size: 22px; margin: 4px 0 16px; display: flex; align-items: center; justify-content: space-between; }
+  h1 button { font-size: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 14px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 0 0 6px; }
+  input, textarea, select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line);
+    border-radius: 10px; padding: 10px 12px; font: inherit; }
+  textarea { min-height: 96px; resize: vertical; }
+  .field + .field { margin-top: 12px; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--text);
+    border-radius: 10px; padding: 8px 12px; cursor: pointer; }
+  .big { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%;
+    padding: 22px; font-size: 20px; font-weight: 600; border: 0; border-radius: 16px;
+    background: var(--accent); color: #fff; }
+  .big:disabled { opacity: .55; }
+  .status { margin-top: 12px; min-height: 22px; font-size: 15px; color: var(--muted); text-align: center; }
+  .status.ok { color: var(--ok); } .status.err { color: var(--err); }
+  .preview { display: none; width: 100%; max-height: 220px; object-fit: contain; border-radius: 10px; margin-top: 12px; background: #000; }
+  .corr h3 { margin: 0 0 8px; font-size: 16px; display: flex; justify-content: space-between; gap: 8px; }
+  .corr h3 small { color: var(--muted); font-weight: 400; }
+  .corr ol { margin: 0; padding-left: 0; list-style: none; }
+  .corr li { padding: 6px 0; border-top: 1px solid var(--line); display: flex; gap: 10px; }
+  .corr li b { color: var(--accent); min-width: 34px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > * { flex: 1; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+  .hint { font-size: 13px; color: var(--muted); margin-top: 6px; }
+  .spinner { width: 18px; height: 18px; border: 3px solid rgba(255,255,255,.35); border-top-color: #fff;
+    border-radius: 50%; animation: spin .8s linear infinite; display: none; }
+  .busy .spinner { display: inline-block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Drill <button id="toggleSettings" type="button">Réglages</button></h1>
+
+  <section class="card" id="settings" hidden>
+    <div class="field">
+      <label for="apiKey">Clé API Claude</label>
+      <input id="apiKey" type="password" autocomplete="off" placeholder="sk-ant-...">
+      <div class="hint">Gardée seulement sur ce téléphone. À créer sur console.anthropic.com.</div>
+    </div>
+    <div class="field">
+      <label for="dbUrl">Adresse Firebase Realtime Database</label>
+      <input id="dbUrl" type="url" autocomplete="off" placeholder="https://xxx-default-rtdb.europe-west1.firebasedatabase.app">
+    </div>
+    <div class="field">
+      <label for="model">Modèle</label>
+      <select id="model">
+        <option value="claude-sonnet-5-5">Claude Sonnet 5.5 (rapide)</option>
+        <option value="claude-opus-5-5">Claude Opus 5.5 (plus fort, plus lent)</option>
+        <option value="claude-haiku-5-5">Claude Haiku 5.5 (le plus rapide)</option>
+      </select>
+    </div>
+    <div class="field row">
+      <button id="testBtn" type="button">Tester la connexion</button>
+      <button id="notifBtn" type="button">Activer les notifications</button>
+    </div>
+    <div class="status" id="settingsStatus"></div>
+  </section>
+
+  <section class="card">
+    <div class="field">
+      <label for="title">Titre (facultatif)</label>
+      <input id="title" placeholder="Ex. : Exercice 3 p. 112">
+    </div>
+    <div class="field">
+      <label for="questions">Questions / consignes (facultatif, gardées en mémoire)</label>
+      <textarea id="questions" placeholder="Ex. : Donne seulement le résultat final de chaque question.&#10;1) Résoudre l'équation&#10;2) Calculer la dérivée..."></textarea>
+    </div>
+  </section>
+
+  <input id="photo" type="file" accept="image/*" capture="environment" hidden>
+  <button class="big" id="shoot" type="button"><span class="spinner"></span><span id="shootLabel">📷 Prendre la photo</span></button>
+  <img class="preview" id="preview" alt="">
+  <div class="status" id="status"></div>
+
+  <h2 style="font-size:16px;color:var(--muted);margin:22px 0 10px;display:flex;justify-content:space-between;align-items:center">
+    Derniers corrigés <button id="refresh" type="button">Actualiser</button>
+  </h2>
+  <div id="list"></div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k, d = "") { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+
+const DEFAULT_DB = "https://drill-garmin-default-rtdb.firebaseio.com";
+const fields = ["apiKey", "dbUrl", "model", "questions"];
+for (const f of fields) {
+  const el = $(f);
+  const saved = store.get("drill_" + f, f === "dbUrl" ? DEFAULT_DB : (f === "model" ? "claude-sonnet-5-5" : ""));
+  if (saved) el.value = saved;
+  el.addEventListener("change", () => store.set("drill_" + f, el.value.trim()));
+}
+if (!$("apiKey").value || !$("dbUrl").value) $("settings").hidden = false;
+$("toggleSettings").onclick = () => { $("settings").hidden = !$("settings").hidden; };
+
+function setStatus(el, text, kind = "") { el.textContent = text; el.className = "status " + kind; }
+function dbBase() { return $("dbUrl").value.trim().replace(/\/+$/, ""); }
+
+// ---------- Photo -> image réduite (moins cher et plus rapide) ----------
+async function shrink(file, maxSide = 1568, quality = 0.85) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.naturalWidth * scale);
+    c.height = Math.round(img.naturalHeight * scale);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    const dataUrl = c.toDataURL("image/jpeg", quality);
+    return { dataUrl, base64: dataUrl.split(",")[1] };
+  } finally { URL.revokeObjectURL(url); }
+}
+
+// ---------- Claude ----------
+const SYSTEM = `Tu es un correcteur d'exercices de maths pour un élève qui travaille en mode "drill" :
+il fait les exercices sur papier, puis regarde la correction sur sa montre (petit écran rond).
+À partir de la photo (et des consignes éventuelles), résous chaque question.
+
+Réponds UNIQUEMENT avec un objet JSON valide, sans texte autour, de la forme :
+{"titre": "titre court de l'exercice (max 25 caractères)",
+ "reponses": [{"q": "1a", "r": "résultat final"}]}
+
+Règles pour "r" (chaque réponse s'affiche seule sur une page de la montre) :
+- le résultat final, plus les étapes clés si elles aident à comprendre une erreur ; 250 caractères maximum ;
+- sépare les étapes par " ; " ;
+- caractères simples uniquement (la montre n'affiche pas les symboles) : écris x^2, sqrt(3), pi, inf, <=, >=, !=, ->, alpha, delta ;
+- pas de LaTeX, pas de Markdown ;
+- garde la numérotation de la feuille dans "q" (ex. "1", "2b", "Ex3 Q1").
+Si une question est illisible, mets "r": "illisible".`;
+
+async function askClaude(base64) {
+  const key = $("apiKey").value.trim();
+  if (!key) throw new Error("Ajoute ta clé API Claude dans Réglages.");
+  const extra = $("questions").value.trim();
+  const content = [
+    { type: "image", source: { type: "base64", media_type: "image/jpeg", data: base64 } },
+    { type: "text", text: extra ? "Consignes / questions :\n" + extra : "Corrige les questions visibles sur la photo." },
+  ];
+  const r = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-api-key": key,
+      "anthropic-version": "2023-06-01",
+      "anthropic-dangerous-direct-browser-access": "true",
+    },
+    body: JSON.stringify({
+      model: $("model").value || "claude-sonnet-5-5",
+      max_tokens: 4000,
+      system: SYSTEM,
+      messages: [{ role: "user", content }],
+    }),
+  });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error("Claude : " + (body?.error?.message || r.status));
+  const text = (body.content || []).filter((b) => b.type === "text").map((b) => b.text).join("");
+  return parseCorrige(text);
+}
+
+function parseCorrige(text) {
+  const start = text.indexOf("{"), end = text.lastIndexOf("}");
+  if (start < 0 || end < start) throw new Error("Réponse de Claude illisible.");
+  const obj = JSON.parse(text.slice(start, end + 1));
+  const reponses = (obj.reponses || []).map((x, i) => ({
+    q: String(x.q ?? i + 1).slice(0, 12),
+    r: String(x.r ?? "").replace(/\s+/g, " ").slice(0, 300),
+  })).filter((x) => x.r);
+  if (!reponses.length) throw new Error("Claude n'a trouvé aucune question.");
+  return { titre: String(obj.titre || "Corrigé").slice(0, 30), reponses };
+}
+
+// ---------- Firebase (REST, base en mode test) ----------
+async function saveCorrige(c) {
+  const base = dbBase();
+  if (!base) throw new Error("Ajoute l'adresse Firebase dans Réglages.");
+  const date = Date.now();
+  const r = await fetch(`${base}/corriges/${date}.json`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...c, date: Math.floor(date / 1000) }),
+  });
+  if (!r.ok) throw new Error("Firebase : " + r.status + " " + (await r.text()).slice(0, 120));
+  await prune();
+}
+
+// Garde seulement les 30 derniers corrigés
+async function prune() {
+  try {
+    const base = dbBase();
+    const r = await fetch(`${base}/corriges.json?shallow=true`);
+    const keys = Object.keys((await r.json()) || {}).sort();
+    const old = keys.slice(0, Math.max(0, keys.length - 30));
+    if (!old.length) return;
+    const patch = Object.fromEntries(old.map((k) => [k, null]));
+    await fetch(`${base}/corriges.json`, { method: "PATCH", body: JSON.stringify(patch) });
+  } catch {}
+}
+
+async function loadList() {
+  const base = dbBase();
+  if (!base) { $("list").innerHTML = ""; return; }
+  try {
+    const r = await fetch(`${base}/corriges.json?orderBy=%22$key%22&limitToLast=5`);
+    const data = (await r.json()) || {};
+    const items = Object.entries(data).sort((a, b) => b[0].localeCompare(a[0]));
+    $("list").innerHTML = "";
+    if (!items.length) { $("list").innerHTML = '<div class="hint">Aucun corrigé pour l\'instant.</div>'; return; }
+    for (const [key, c] of items) $("list").appendChild(renderCorrige(key, c));
+  } catch (e) {
+    $("list").innerHTML = '<div class="hint">Impossible de lire Firebase.</div>';
+  }
+}
+
+function renderCorrige(key, c) {
+  const div = document.createElement("div");
+  div.className = "card corr";
+  const when = new Date(Number(key)).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+  const h = document.createElement("h3");
+  h.innerHTML = `<span></span><small>${when}</small>`;
+  h.firstChild.textContent = c.titre || "Corrigé";
+  const ol = document.createElement("ol");
+  for (const x of c.reponses || []) {
+    const li = document.createElement("li");
+    const b = document.createElement("b"); b.textContent = x.q;
+    const s = document.createElement("span"); s.textContent = x.r;
+    li.append(b, s); ol.appendChild(li);
+  }
+  const del = document.createElement("button");
+  del.textContent = "Supprimer"; del.style.marginTop = "8px"; del.style.fontSize = "13px";
+  del.onclick = async () => { await fetch(`${dbBase()}/corriges/${key}.json`, { method: "DELETE" }); loadList(); };
+  div.append(h, ol, del);
+  return div;
+}
+
+// ---------- Notification "Corrigé prêt" (reprise par la montre) ----------
+let swReg = null;
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").then((r) => (swReg = r)).catch(() => {});
+
+$("notifBtn").onclick = async () => {
+  if (!("Notification" in window)) return setStatus($("settingsStatus"), "Notifications non disponibles ici (sur iPhone : ajoute d'abord la page à l'écran d'accueil).", "err");
+  const p = await Notification.requestPermission();
+  setStatus($("settingsStatus"), p === "granted" ? "Notifications activées." : "Notifications refusées.", p === "granted" ? "ok" : "err");
+};
+
+async function notify(c) {
+  try {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    const body = c.reponses.slice(0, 3).map((x) => `${x.q} : ${x.r}`).join("\n");
+    const opts = { body, tag: "drill", renotify: true, icon: "icon.png" };
+    if (swReg) await swReg.showNotification("Corrigé prêt : " + c.titre, opts);
+    else new Notification("Corrigé prêt : " + c.titre, opts);
+  } catch {}
+}
+
+// ---------- Bouton principal ----------
+$("shoot").onclick = () => $("photo").click();
+$("photo").onchange = async (ev) => {
+  const file = ev.target.files?.[0];
+  ev.target.value = "";
+  if (!file) return;
+  const btn = $("shoot"), st = $("status");
+  btn.disabled = true; btn.classList.add("busy"); $("shootLabel").textContent = "Claude corrige…";
+  setStatus(st, "Envoi de la photo…");
+  try {
+    const img = await shrink(file);
+    $("preview").src = img.dataUrl; $("preview").style.display = "block";
+    setStatus(st, "Claude corrige… tu peux continuer à travailler.");
+    const c = await askClaude(img.base64);
+    const t = $("title").value.trim();
+    if (t) c.titre = t.slice(0, 30);
+    await saveCorrige(c);
+    setStatus(st, `Corrigé prêt ✓ (${c.reponses.length} réponses) — regarde ta montre.`, "ok");
+    if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
+    notify(c);
+    $("title").value = "";
+    loadList();
+  } catch (e) {
+    setStatus(st, e.message || String(e), "err");
+  } finally {
+    btn.disabled = false; btn.classList.remove("busy"); $("shootLabel").textContent = "📷 Prendre la photo";
+  }
+};
+
+$("refresh").onclick = loadList;
+$("testBtn").onclick = async () => {
+  const st = $("settingsStatus");
+  for (const f of ["apiKey", "dbUrl", "model"]) store.set("drill_" + f, $(f).value.trim());
+  try {
+    const r = await fetch(`${dbBase()}/.json?shallow=true`);
+    if (!r.ok) throw new Error("Firebase : " + r.status);
+    setStatus(st, "Firebase OK. " + ($("apiKey").value ? "Clé Claude enregistrée." : "Il manque la clé Claude."), "ok");
+    loadList();
+  } catch (e) { setStatus(st, e.message || "Firebase injoignable", "err"); }
+};
+
+loadList();
+</script>
+</body>
+</html>
