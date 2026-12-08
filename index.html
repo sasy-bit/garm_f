@@ -35,6 +35,14 @@
   .big:disabled { opacity: .55; }
   .status { margin-top: 12px; min-height: 22px; font-size: 15px; color: var(--muted); text-align: center; }
   .status.ok { color: var(--ok); } .status.err { color: var(--err); }
+  .big.alt { background: var(--card); border: 1px solid var(--line); color: var(--text); }
+  .big.send { margin-top: 12px; background: var(--ok); color: #06210f; }
+  .thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; margin-top: 12px; }
+  .thumb { position: relative; aspect-ratio: 3 / 4; border-radius: 10px; overflow: hidden; background: #000; border: 1px solid var(--line); }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb span { position: absolute; left: 6px; top: 4px; font-size: 12px; font-weight: 700; color: #fff; text-shadow: 0 1px 3px #000; }
+  .thumb button { position: absolute; right: 4px; top: 4px; width: 26px; height: 26px; padding: 0; border-radius: 50%;
+    border: 0; background: rgba(0,0,0,.65); color: #fff; font-size: 15px; line-height: 26px; }
   .preview { display: none; width: 100%; max-height: 220px; object-fit: contain; border-radius: 10px; margin-top: 12px; background: #000; }
   .corr h3 { margin: 0 0 8px; font-size: 16px; display: flex; justify-content: space-between; gap: 8px; }
   .corr h3 small { color: var(--muted); font-weight: 400; }
@@ -92,8 +100,13 @@
   </section>
 
   <input id="photo" type="file" accept="image/*" capture="environment" hidden>
-  <button class="big" id="shoot" type="button"><span class="spinner"></span><span id="shootLabel">📷 Prendre la photo</span></button>
-  <img class="preview" id="preview" alt="">
+  <input id="gallery" type="file" accept="image/*" multiple hidden>
+  <div class="row">
+    <button class="big" id="shoot" type="button">📷 Photo</button>
+    <button class="big alt" id="pick" type="button">🖼️ Galerie</button>
+  </div>
+  <div class="thumbs" id="thumbs"></div>
+  <button class="big send" id="send" type="button" hidden><span class="spinner"></span><span id="sendLabel">Envoyer à Claude</span></button>
   <div class="status" id="status"></div>
 
   <h2 style="font-size:16px;color:var(--muted);margin:22px 0 10px;display:flex;justify-content:space-between;align-items:center">
@@ -161,14 +174,21 @@ Utilise TOUJOURS des lettres : si les propositions ne sont pas étiquetées (ou 
 nomme-les toi-même A, B, C, D, E... dans l'ordre où elles apparaissent (de haut en bas, puis de gauche à droite).
 Exemple : {"q": "3", "r": "B", "qcm": true}.`;
 
-async function askClaude(base64) {
+async function askClaude(images) {
   const key = $("apiKey").value.trim();
   if (!key) throw new Error("Ajoute ta clé API Claude dans Réglages.");
   const extra = $("questions").value.trim();
-  const content = [
-    { type: "image", source: { type: "base64", media_type: "image/jpeg", data: base64 } },
-    { type: "text", text: extra ? "Consignes / questions :\n" + extra : "Corrige les questions visibles sur la photo." },
-  ];
+  const content = [];
+  images.forEach((img, i) => {
+    if (images.length > 1) content.push({ type: "text", text: `Photo ${i + 1} sur ${images.length} :` });
+    content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: img.base64 } });
+  });
+  const intro = images.length > 1
+    ? `Ces ${images.length} photos sont les pages (ou morceaux) d'un même travail, dans l'ordre. ` +
+      "Fais UN SEUL corrigé qui couvre toutes les questions de toutes les photos, dans l'ordre, sans doublon " +
+      "(si une question est coupée entre deux photos, assemble-la)."
+    : "Corrige les questions visibles sur la photo.";
+  content.push({ type: "text", text: intro + (extra ? "\n\nConsignes / questions :\n" + extra : "") });
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -179,7 +199,7 @@ async function askClaude(base64) {
     },
     body: JSON.stringify({
       model: $("model").value || "claude-sonnet-5-5",
-      max_tokens: 4000,
+      max_tokens: 8000,
       system: SYSTEM,
       messages: [{ role: "user", content }],
     }),
@@ -310,34 +330,83 @@ async function notify(c) {
   } catch {}
 }
 
-// ---------- Bouton principal ----------
+// ---------- Photos : on en ajoute autant qu'on veut, puis on envoie ----------
+let shots = [];   // { dataUrl, base64 }
+
+function maxSideFor(n) { return n <= 2 ? 1568 : n <= 5 ? 1300 : 1100; }
+
+function renderThumbs() {
+  const box = $("thumbs");
+  box.innerHTML = "";
+  shots.forEach((s, i) => {
+    const d = document.createElement("div");
+    d.className = "thumb";
+    d.innerHTML = `<img alt=""><span>${i + 1}</span><button type="button" aria-label="Retirer">✕</button>`;
+    d.querySelector("img").src = s.dataUrl;
+    d.querySelector("button").onclick = () => { shots.splice(i, 1); renderThumbs(); };
+    box.appendChild(d);
+  });
+  $("send").hidden = shots.length === 0;
+  $("sendLabel").textContent = shots.length > 1 ? `Envoyer les ${shots.length} photos à Claude` : "Envoyer à Claude";
+  $("shoot").textContent = shots.length ? "📷 + Photo" : "📷 Photo";
+}
+
+async function addFiles(files) {
+  const st = $("status");
+  for (const f of files) {
+    if (shots.length >= 10) { setStatus(st, "10 photos maximum.", "err"); break; }
+    try { shots.push(await shrink(f, 1568)); } catch { setStatus(st, "Photo illisible.", "err"); }
+  }
+  if (shots.length) setStatus(st, shots.length > 1 ? `${shots.length} photos prêtes. Ajoute-en d'autres ou envoie.` : "Photo prête. Ajoute-en d'autres ou envoie.");
+  renderThumbs();
+}
+
 $("shoot").onclick = () => $("photo").click();
-$("photo").onchange = async (ev) => {
-  const file = ev.target.files?.[0];
-  ev.target.value = "";
-  if (!file) return;
-  const btn = $("shoot"), st = $("status");
-  btn.disabled = true; btn.classList.add("busy"); $("shootLabel").textContent = "Claude corrige…";
-  setStatus(st, "Envoi de la photo…");
+$("pick").onclick = () => $("gallery").click();
+$("photo").onchange = async (ev) => { const f = [...(ev.target.files || [])]; ev.target.value = ""; await addFiles(f); };
+$("gallery").onchange = async (ev) => { const f = [...(ev.target.files || [])]; ev.target.value = ""; await addFiles(f); };
+
+$("send").onclick = async () => {
+  if (!shots.length) return;
+  const btn = $("send"), st = $("status");
+  btn.disabled = true; btn.classList.add("busy"); $("sendLabel").textContent = "Claude corrige…";
+  $("shoot").disabled = true; $("pick").disabled = true;
   try {
-    const img = await shrink(file);
-    $("preview").src = img.dataUrl; $("preview").style.display = "block";
-    setStatus(st, "Claude corrige… tu peux continuer à travailler.");
-    const c = await askClaude(img.base64);
+    // Plus il y a de photos, plus on les réduit (requête plus légère et plus rapide)
+    const side = maxSideFor(shots.length);
+    const imgs = [];
+    for (const s of shots) imgs.push(side < 1568 ? await reshrink(s.dataUrl, side) : s);
+    setStatus(st, `Claude corrige ${imgs.length > 1 ? imgs.length + " photos" : "la photo"}… tu peux continuer à travailler.`);
+    const c = await askClaude(imgs);
     const t = $("title").value.trim();
     if (t) c.titre = t.slice(0, 30);
     await saveCorrige(c);
-    setStatus(st, `Corrigé prêt ✓ (${c.reponses.length} réponses) — regarde ta montre.`, "ok");
-    if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
+    setStatus(st, `Corrigé prêt ✓ (${c.reponses.length} pages) — regarde ta montre.`, "ok");
+    if (navigator.vibrate) navigator.vibrate(60);
     notify(c);
     $("title").value = "";
+    shots = [];
+    renderThumbs();
     loadList();
   } catch (e) {
     setStatus(st, e.message || String(e), "err");
   } finally {
-    btn.disabled = false; btn.classList.remove("busy"); $("shootLabel").textContent = "📷 Prendre la photo";
+    btn.disabled = false; btn.classList.remove("busy");
+    $("shoot").disabled = false; $("pick").disabled = false;
+    renderThumbs();
   }
 };
+
+async function reshrink(dataUrl, maxSide) {
+  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = dataUrl; });
+  const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement("canvas");
+  c.width = Math.round(img.naturalWidth * scale);
+  c.height = Math.round(img.naturalHeight * scale);
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  const out = c.toDataURL("image/jpeg", 0.85);
+  return { dataUrl: out, base64: out.split(",")[1] };
+}
 
 $("refresh").onclick = loadList;
 $("testBtn").onclick = async () => {
