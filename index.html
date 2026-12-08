@@ -162,7 +162,10 @@ Réponds UNIQUEMENT avec un objet JSON valide, sans texte autour, de la forme :
  "reponses": [{"q": "1a", "r": "résultat final"}]}
 
 Règles pour "r" (chaque réponse s'affiche seule sur une page de la montre) :
-- le résultat final, plus les étapes clés si elles aident à comprendre une erreur ; 250 caractères maximum ;
+- le résultat final, plus les étapes clés si elles aident à comprendre une erreur ;
+- reste court quand c'est possible (moins de 200 caractères) ; si la question demande vraiment une réponse
+  longue (démonstration, rédaction, fonction à écrire), tu peux aller jusqu'à 800 caractères : elle sera
+  découpée automatiquement sur plusieurs pages de la montre ;
 - sépare les étapes par " ; " ;
 - caractères simples uniquement (la montre n'affiche pas les symboles) : écris x^2, sqrt(3), pi, inf, <=, >=, !=, ->, alpha, delta, mu, lambda, Ohm ;
 - pas de LaTeX, pas de Markdown, pas de bloc de code ;
@@ -226,11 +229,51 @@ function parseCorrige(text) {
   const obj = JSON.parse(text.slice(start, end + 1));
   const raw = (obj.reponses || []).map((x, i) => ({
     q: String(x.q ?? i + 1).slice(0, 12),
-    r: String(x.r ?? "").replace(/\s+/g, " ").slice(0, 300),
+    r: String(x.r ?? "").replace(/\s+/g, " ").slice(0, 900),
     qcm: x.qcm === true || (x.r && /^[A-Ha-h1-9](\s*[,/ et]+\s*[A-Ha-h1-9])*$/.test(String(x.r).trim())),
   })).filter((x) => x.r);
   if (!raw.length) throw new Error("Claude n'a trouvé aucune question.");
-  return { titre: String(obj.titre || "Corrigé").slice(0, 30), reponses: groupQcm(raw) };
+  return { titre: String(obj.titre || "Corrigé").slice(0, 30), reponses: splitLong(groupQcm(raw)) };
+}
+
+// Découpe les réponses longues en pages de suite : "3 (1/2)", "3 (2/2)"...
+// On coupe de préférence entre deux étapes (" ; "), sinon entre deux phrases, sinon entre deux mots.
+const PAGE_CHARS = 180;
+function splitLong(list) {
+  const out = [];
+  for (const x of list) {
+    if (x.r.length <= PAGE_CHARS || x.q.startsWith("QCM")) { out.push(x); continue; }
+    const parts = chunkText(x.r, PAGE_CHARS);
+    parts.forEach((r, i) => out.push({ q: `${x.q} (${i + 1}/${parts.length})`, r }));
+  }
+  return out;
+}
+
+function chunkText(text, max) {
+  const pieces = [];
+  // 1) découpe en étapes, puis en phrases, puis en mots si un morceau reste trop long
+  for (const step of text.split(/\s*;\s*/)) {
+    if (step.length <= max) { pieces.push(step); continue; }
+    for (const sent of step.split(/(?<=[.!?])\s+/)) {
+      if (sent.length <= max) { pieces.push(sent); continue; }
+      let cur = "";
+      for (const w of sent.split(" ")) {
+        if ((cur + " " + w).trim().length > max && cur) { pieces.push(cur); cur = w; }
+        else cur = (cur + " " + w).trim();
+      }
+      if (cur) pieces.push(cur);
+    }
+  }
+  // 2) regroupe les morceaux tant que la page n'est pas pleine
+  const pages = [];
+  let page = "";
+  for (const p of pieces.filter(Boolean)) {
+    const next = page ? page + " ; " + p : p;
+    if (next.length > max && page) { pages.push(page); page = p; }
+    else page = next;
+  }
+  if (page) pages.push(page);
+  return pages;
 }
 
 // Regroupe les questions de QCM qui se suivent sur une seule page de la montre :
