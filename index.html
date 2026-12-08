@@ -95,7 +95,7 @@
     </div>
     <div class="field">
       <label for="questions">Questions / consignes (facultatif, gardées en mémoire)</label>
-      <textarea id="questions" placeholder="Ex. : Donne seulement le résultat final de chaque question.&#10;1) Résoudre l'équation&#10;2) Calculer la dérivée..."></textarea>
+      <textarea id="questions" placeholder="Ex. : Donne seulement le résultat final.&#10;Ex. : Physique, réponses en unités SI.&#10;Ex. : Algo en Python, donne la complexité."></textarea>
     </div>
   </section>
 
@@ -152,9 +152,10 @@ async function shrink(file, maxSide = 1568, quality = 0.85) {
 }
 
 // ---------- Claude ----------
-const SYSTEM = `Tu es un correcteur d'exercices de maths pour un élève qui travaille en mode "drill" :
+const SYSTEM = `Tu es un correcteur d'exercices pour un élève qui travaille en mode "drill" :
 il fait les exercices sur papier, puis regarde la correction sur sa montre (petit écran rond).
-À partir de la photo (et des consignes éventuelles), résous chaque question.
+Il travaille plusieurs matières : maths, physique-chimie, informatique / algorithmique, et d'autres.
+Reconnais la matière à partir des photos, puis résous chaque question.
 
 Réponds UNIQUEMENT avec un objet JSON valide, sans texte autour, de la forme :
 {"titre": "titre court de l'exercice (max 25 caractères)",
@@ -163,8 +164,17 @@ Réponds UNIQUEMENT avec un objet JSON valide, sans texte autour, de la forme :
 Règles pour "r" (chaque réponse s'affiche seule sur une page de la montre) :
 - le résultat final, plus les étapes clés si elles aident à comprendre une erreur ; 250 caractères maximum ;
 - sépare les étapes par " ; " ;
-- caractères simples uniquement (la montre n'affiche pas les symboles) : écris x^2, sqrt(3), pi, inf, <=, >=, !=, ->, alpha, delta ;
-- pas de LaTeX, pas de Markdown ;
+- caractères simples uniquement (la montre n'affiche pas les symboles) : écris x^2, sqrt(3), pi, inf, <=, >=, !=, ->, alpha, delta, mu, lambda, Ohm ;
+- pas de LaTeX, pas de Markdown, pas de bloc de code ;
+
+Selon la matière :
+- maths : résultat exact (fraction, racine) puis valeur approchée si utile ;
+- physique-chimie : valeur numérique AVEC son unité et un nombre raisonnable de chiffres significatifs,
+  plus la formule utilisée (ex. "v = d/t = 12,5 m/s") ; pour un raisonnement qualitatif, la conclusion en une phrase ;
+- informatique / algorithmique : la sortie ou la valeur demandée (ex. "affiche 1 3 5", "renvoie 42"),
+  la complexité si elle est demandée (ex. "O(n log n)"), et pour une fonction à écrire l'idée clé en une ligne
+  ou le code le plus court possible en pseudo-code sur une ligne (instructions séparées par " ; ") ;
+- autres matières : la réponse attendue, en une ou deux phrases courtes.
 - garde la numérotation de la feuille dans "q" (ex. "1", "2b", "Ex3 Q1").
 Si une question est illisible, mets "r": "illisible".
 
