@@ -53,6 +53,12 @@
   .row > * { flex: 1; }
   details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
   .hint { font-size: 13px; color: var(--muted); margin-top: 6px; }
+  .docs { list-style: none; margin: 8px 0 0; padding: 0; }
+  .docs li { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+  .docs li:first-child { border-top: 0; }
+  .docs .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .docs small { color: var(--muted); white-space: nowrap; }
+  .docs button { padding: 4px 10px; font-size: 13px; }
   .spinner { width: 18px; height: 18px; border: 3px solid rgba(255,255,255,.35); border-top-color: #fff;
     border-radius: 50%; animation: spin .8s linear infinite; display: none; }
   .busy .spinner { display: inline-block; }
@@ -96,6 +102,13 @@
     <div class="field">
       <label for="questions">Questions / consignes (facultatif, gardées en mémoire)</label>
       <textarea id="questions" placeholder="Ex. : Donne seulement le résultat final.&#10;Ex. : Physique, réponses en unités SI.&#10;Ex. : Algo en Python, donne la complexité."></textarea>
+    </div>
+    <div class="field">
+      <label>Feuille / cours en PDF (facultatif, gardés en mémoire)</label>
+      <input id="pdf" type="file" accept="application/pdf,.pdf" multiple hidden>
+      <button id="addPdf" type="button">📄 Ajouter un PDF</button>
+      <ul class="docs" id="docs"></ul>
+      <div class="hint">Envoyés à Claude avec chaque photo comme contexte : énoncé complet, données, numérotation. Sans photo, Claude corrige le PDF lui-même.</div>
     </div>
   </section>
 
@@ -187,20 +200,39 @@ Utilise TOUJOURS des lettres : si les propositions ne sont pas étiquetées (ou 
 nomme-les toi-même A, B, C, D, E... dans l'ordre où elles apparaissent (de haut en bas, puis de gauche à droite).
 Exemple : {"q": "3", "r": "B", "qcm": true}.`;
 
-async function askClaude(images) {
+async function askClaude(images, pdfs = []) {
   const key = $("apiKey").value.trim();
   if (!key) throw new Error("Ajoute ta clé API Claude dans Réglages.");
   const extra = $("questions").value.trim();
   const content = [];
+  // PDF en premier ; le dernier porte cache_control : renvoyer le même PDF coûte alors beaucoup moins cher
+  pdfs.forEach((d, i) => {
+    content.push({
+      type: "document",
+      title: d.name,
+      source: { type: "base64", media_type: "application/pdf", data: d.base64 },
+      ...(i === pdfs.length - 1 ? { cache_control: { type: "ephemeral" } } : {}),
+    });
+  });
   images.forEach((img, i) => {
     if (images.length > 1) content.push({ type: "text", text: `Photo ${i + 1} sur ${images.length} :` });
     content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: img.base64 } });
   });
-  const intro = images.length > 1
-    ? `Ces ${images.length} photos sont les pages (ou morceaux) d'un même travail, dans l'ordre. ` +
-      "Fais UN SEUL corrigé qui couvre toutes les questions de toutes les photos, dans l'ordre, sans doublon " +
-      "(si une question est coupée entre deux photos, assemble-la)."
-    : "Corrige les questions visibles sur la photo.";
+  let intro;
+  if (!images.length) {
+    intro = "Corrige toutes les questions des documents PDF ci-dessus, dans l'ordre de la feuille.";
+  } else {
+    intro = images.length > 1
+      ? `Ces ${images.length} photos sont les pages (ou morceaux) d'un même travail, dans l'ordre. ` +
+        "Fais UN SEUL corrigé qui couvre toutes les questions de toutes les photos, dans l'ordre, sans doublon " +
+        "(si une question est coupée entre deux photos, assemble-la)."
+      : "Corrige les questions visibles sur la photo.";
+    if (pdfs.length) {
+      intro += "\n\nLes documents PDF ci-dessus servent de contexte (feuille d'exercices, énoncé complet, cours) : " +
+        "utilise-les pour retrouver l'énoncé exact, les données, les figures et la numérotation des questions " +
+        "visibles sur les photos. Ne corrige que les questions qui apparaissent sur les photos, pas tout le PDF.";
+    }
+  }
   content.push({ type: "text", text: intro + (extra ? "\n\nConsignes / questions :\n" + extra : "") });
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -383,6 +415,94 @@ async function notify(c) {
   } catch {}
 }
 
+// ---------- PDF de contexte : gardés sur ce téléphone (IndexedDB) ----------
+const PDF_MAX_MB = 20;          // total, la requête Claude est limitée à 32 Mo
+let pdfs = [];                  // { id, name, size, pages, base64 }
+
+const pdfDb = {
+  open() {
+    return new Promise((res, rej) => {
+      const req = indexedDB.open("drill", 1);
+      req.onupgradeneeded = () => req.result.createObjectStore("pdfs", { keyPath: "id" });
+      req.onsuccess = () => res(req.result);
+      req.onerror = () => rej(req.error);
+    });
+  },
+  async run(mode, fn) {
+    const db = await this.open();
+    return new Promise((res, rej) => {
+      const tx = db.transaction("pdfs", mode);
+      const out = fn(tx.objectStore("pdfs"));
+      tx.oncomplete = () => res(out && "result" in out ? out.result : undefined);
+      tx.onerror = () => rej(tx.error);
+    });
+  },
+  async all() { try { return (await this.run("readonly", (s) => s.getAll())) || []; } catch { return []; } },
+  async put(d) { try { await this.run("readwrite", (s) => s.put(d)); } catch {} },
+  async del(id) { try { await this.run("readwrite", (s) => s.delete(id)); } catch {} },
+};
+
+function fileToBase64(file) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result).split(",")[1]);
+    r.onerror = () => rej(r.error);
+    r.readAsDataURL(file);
+  });
+}
+
+// Nombre de pages approximatif (lu dans la structure du PDF), seulement pour l'affichage
+function countPages(base64) {
+  try {
+    const m = atob(base64).match(/\/Type\s*\/Page(?!s)/g);
+    return m ? m.length : 0;
+  } catch { return 0; }
+}
+
+function mb(bytes) {
+  return bytes < 1048576 ? Math.max(1, Math.round(bytes / 1024)) + " Ko" : (bytes / 1048576).toFixed(1).replace(".", ",") + " Mo";
+}
+
+function renderDocs() {
+  const ul = $("docs");
+  ul.innerHTML = "";
+  for (const d of pdfs) {
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="name"></span><small></small><button type="button">Retirer</button>`;
+    li.querySelector(".name").textContent = "📄 " + d.name;
+    li.querySelector("small").textContent = (d.pages ? d.pages + " p. · " : "") + mb(d.size);
+    li.querySelector("button").onclick = async () => {
+      pdfs = pdfs.filter((x) => x.id !== d.id);
+      renderDocs();
+      await pdfDb.del(d.id);
+    };
+    ul.appendChild(li);
+  }
+  renderThumbs();
+}
+
+async function addPdfs(files) {
+  const st = $("status");
+  for (const f of files) {
+    if (f.type !== "application/pdf" && !/\.pdf$/i.test(f.name)) { setStatus(st, `${f.name} n'est pas un PDF.`, "err"); continue; }
+    const total = pdfs.reduce((s, x) => s + x.size, 0) + f.size;
+    if (total > PDF_MAX_MB * 1048576) { setStatus(st, `PDF trop lourds : ${PDF_MAX_MB} Mo maximum au total.`, "err"); continue; }
+    try {
+      const base64 = await fileToBase64(f);
+      const d = { id: Date.now() + "-" + Math.random().toString(36).slice(2, 7), name: f.name.replace(/\.pdf$/i, ""),
+        size: f.size, pages: countPages(base64), base64 };
+      pdfs.push(d);
+      await pdfDb.put(d);
+      setStatus(st, d.pages > 100 ? `${d.name} : ${d.pages} pages, Claude risque de le refuser (100 max).` : `PDF ajouté : ${d.name}`, d.pages > 100 ? "err" : "");
+    } catch { setStatus(st, `Impossible de lire ${f.name}.`, "err"); }
+  }
+  renderDocs();
+}
+
+$("addPdf").onclick = () => $("pdf").click();
+$("pdf").onchange = async (ev) => { const f = [...(ev.target.files || [])]; ev.target.value = ""; await addPdfs(f); };
+pdfDb.all().then((list) => { pdfs = list; renderDocs(); });
+
 // ---------- Photos : on en ajoute autant qu'on veut, puis on envoie ----------
 let shots = [];   // { dataUrl, base64 }
 
@@ -399,8 +519,9 @@ function renderThumbs() {
     d.querySelector("button").onclick = () => { shots.splice(i, 1); renderThumbs(); };
     box.appendChild(d);
   });
-  $("send").hidden = shots.length === 0;
-  $("sendLabel").textContent = shots.length > 1 ? `Envoyer les ${shots.length} photos à Claude` : "Envoyer à Claude";
+  $("send").hidden = shots.length === 0 && pdfs.length === 0;
+  $("sendLabel").textContent = !shots.length ? (pdfs.length > 1 ? "Corriger les PDF" : "Corriger le PDF")
+    : (shots.length > 1 ? `Envoyer les ${shots.length} photos à Claude` : "Envoyer à Claude");
   $("shoot").textContent = shots.length ? "📷 + Photo" : "📷 Photo";
 }
 
@@ -420,17 +541,18 @@ $("photo").onchange = async (ev) => { const f = [...(ev.target.files || [])]; ev
 $("gallery").onchange = async (ev) => { const f = [...(ev.target.files || [])]; ev.target.value = ""; await addFiles(f); };
 
 $("send").onclick = async () => {
-  if (!shots.length) return;
+  if (!shots.length && !pdfs.length) return;
   const btn = $("send"), st = $("status");
   btn.disabled = true; btn.classList.add("busy"); $("sendLabel").textContent = "Claude corrige…";
-  $("shoot").disabled = true; $("pick").disabled = true;
+  $("shoot").disabled = true; $("pick").disabled = true; $("addPdf").disabled = true;
   try {
     // Plus il y a de photos, plus on les réduit (requête plus légère et plus rapide)
     const side = maxSideFor(shots.length);
     const imgs = [];
     for (const s of shots) imgs.push(side < 1568 ? await reshrink(s.dataUrl, side) : s);
-    setStatus(st, `Claude corrige ${imgs.length > 1 ? imgs.length + " photos" : "la photo"}… tu peux continuer à travailler.`);
-    const c = await askClaude(imgs);
+    const what = !imgs.length ? (pdfs.length > 1 ? "les PDF" : "le PDF") : (imgs.length > 1 ? imgs.length + " photos" : "la photo");
+    setStatus(st, `Claude corrige ${what}${imgs.length && pdfs.length ? " avec le PDF en contexte" : ""}… tu peux continuer à travailler.`);
+    const c = await askClaude(imgs, pdfs);
     const t = $("title").value.trim();
     if (t) c.titre = t.slice(0, 30);
     await saveCorrige(c);
@@ -445,7 +567,7 @@ $("send").onclick = async () => {
     setStatus(st, e.message || String(e), "err");
   } finally {
     btn.disabled = false; btn.classList.remove("busy");
-    $("shoot").disabled = false; $("pick").disabled = false;
+    $("shoot").disabled = false; $("pick").disabled = false; $("addPdf").disabled = false;
     renderThumbs();
   }
 };
